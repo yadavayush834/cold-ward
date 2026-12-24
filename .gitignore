@@ -1,0 +1,8 @@
+# Godot rebuilds this by itself
+.godot/
+
+# built games and leftovers
+build/
+*.log
+*.tmp
+__pycache__/
