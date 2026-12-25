@@ -1,10 +1,13 @@
 class_name Game
 extends Node3D
-## Room one: the mortuary. Builds the level, lights, sound, interface and the opening scene.
+## Holds everything together: loading, sound, picture, pausing and the clock. The hospital is in level.gd, what happens in it in story.gd.
 
 static var I: Game
 static var player: Player
 static var fx: Fx
+static var level: Level
+static var ui: Ui
+static var story: Story
 static var monsters: Array[Monster] = []
 static var now := 0.0
 
@@ -13,35 +16,27 @@ var env: Environment
 var post: ShaderMaterial
 var testing := false
 var slowmo := false
-var story := false # the self test plays the story too
-var _skip := false
-static var _seen := false
-var _doors: Array[Node3D] = []
-var _door_block: StaticBody3D
-var _door_open := false
-var _door_t := 0.0
-var _lamp_a: SpotLight3D
-var _lamp_b: SpotLight3D
-var _hall: OmniLight3D
-var _bulbs := {}
+var black := 1.0
+var black_to := 1.0
+var ready_to_play := false
+var ring := 0.0 # ears after a shot in a closed room
 var _voices: Array[AudioStreamPlayer] = []
 var _voices3: Array[AudioStreamPlayer3D] = []
 var _vi := 0
 var _v3 := 0
-var _sub: Label
-var _ammo: Label
-var _prompt: Label
-var _dot: Control
-var _pause: Label
-var _black := 1.0
-var _black_to := 1.0
-var _pickup: Node3D
-var _wave := 0
-var _queue := 0
-var _spawn_t := -1.0
-var _over := false
-var _said := {}
-var _line := 0
+var _reverb: AudioEffectReverb
+var _muffle: AudioEffectLowPassFilter
+var _drone: AudioStreamPlayer
+var _tense: AudioStreamPlayer
+var _tinnitus: AudioStreamPlayer
+var _here := ""
+var _load: Label
+static var tension := 0.0
+var steam: Array[GPUParticles3D] = []
+var _fan: AudioStreamPlayer3D
+var _mb: MeshInstance3D
+var _view_was := Projection()
+var _cam_was := Vector3.ZERO
 
 
 static func ray(a: Vector3, b: Vector3, mask: int) -> Dictionary:
@@ -50,7 +45,7 @@ static func ray(a: Vector3, b: Vector3, mask: int) -> Dictionary:
 	return I.get_world_3d().direct_space_state.intersect_ray(PhysicsRayQueryParameters3D.create(a, b, mask))
 
 
-## at = null plays flat in the ears, otherwise at a point in the room
+## at = null plays flat in the ears, otherwise at a point in the hospital: walls in between make it duller and quieter
 static func play(n: String, at: Variant = null, db := 0.0, pitch := 1.0, wait := 0.0) -> void:
 	if wait > 0.0:
 		await I.get_tree().create_timer(wait).timeout
@@ -61,7 +56,16 @@ static func play(n: String, at: Variant = null, db := 0.0, pitch := 1.0, wait :=
 	else:
 		var p := I._voices3[I._v3]
 		I._v3 = (I._v3 + 1) % I._voices3.size()
-		p.stream = Lib.snd(n); p.volume_db = db; p.pitch_scale = pitch; p.global_position = at; p.play()
+		p.stream = Lib.snd(n); p.pitch_scale = pitch; p.global_position = at
+		dull(p, at, db)
+		p.play()
+
+
+static func dull(p: AudioStreamPlayer3D, at: Vector3, db: float) -> void:
+	var h := level.hops(Level.room_at(at), I._here) if level and I._here != "" else 0
+	p.attenuation_filter_cutoff_hz = [9000., 2100., 700., 400.][mini(h, 3)]
+	p.attenuation_filter_db = [-14., -30., -40., -50.][mini(h, 3)]
+	p.volume_db = db - [0., 4., 12., 24.][mini(h, 3)]
 
 
 static var _slow_until := 0
@@ -72,49 +76,83 @@ static func slow(sec: float) -> void:
 	_slow_until = maxi(_slow_until, Time.get_ticks_msec() + int(sec * 1000.))
 
 
-static func noise() -> void:
+## something loud: whoever is near enough comes to look
+static func noise(at: Vector3, reach := 16.) -> void:
+	var r := Level.room_at(at)
 	for m in monsters:
-		m.wake()
+		if m.dead: continue
+		var d := m.global_position.distance_to(at)
+		var h := level.hops(Level.room_at(m.global_position), r)
+		if d < reach and h <= 1 and (h == 0 or d < reach * .65):
+			m.hear(at)
 
 
-static func killed(_m: Monster) -> void:
+static func killed(m: Monster) -> void:
 	I.kills += 1
-	if I._black < .99: I._after_kill()
+	if story: story.killed(m)
 
 
 func _enter_tree() -> void:
 	I = self
 	monsters.clear()
+	story = null
 	now = 0.0
+	tension = 0.
 	Engine.time_scale = 1.
 
 
 func _ready() -> void:
+	process_mode = Node.PROCESS_MODE_ALWAYS
 	var args := OS.get_cmdline_user_args()
 	testing = args.size() > 0 and args[0] == "--test"
 	_inputs()
-	_audio()
-	_level()
-	_lights()
-	fx = Fx.new()
-	add_child(fx)
-	player = Player.new()
-	add_child(player)
-	_interface()
-	player.global_position = Vector3(-.62, 0, 1.0)
+	if not testing: RenderingServer.viewport_set_measure_render_time(get_viewport().get_viewport_rid(), true) # see _keep_up
+	if not testing and DisplayServer.window_get_mode() != DisplayServer.WINDOW_MODE_FULLSCREEN and not get_tree().root.has_meta("shown"):
+		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
+	get_tree().root.set_meta("shown", true)
+	ui = Ui.new()
+	add_child(ui)
 	if testing:
 		DisplayServer.window_set_flag(DisplayServer.WINDOW_FLAG_NO_FOCUS, true)
 		DisplayServer.window_set_position(Vector2i(-6000, 0)) # out of the way of whoever is using the computer
-		var t := Node.new()
-		t.set_script(load("res://scripts/selftest.gd"))
-		add_child(t)
 	else:
-		DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_FULLSCREEN)
-		_opening()
+		ui.loading(true)
+		for i in 3: await get_tree().process_frame
+	var began := Time.get_ticks_msec()
+	_audio()
+	level = Level.new()
+	level.process_mode = Node.PROCESS_MODE_PAUSABLE
+	_picture()
+	fx = Fx.new(); fx.process_mode = Node.PROCESS_MODE_PAUSABLE
+	player = Player.new(); player.process_mode = Node.PROCESS_MODE_PAUSABLE
+	add_child(fx)
+	add_child(level)
+	add_child(player)
+	post = ui.post
+	_blur()
+	_rooms()
+	player.global_position = Vector3(-.62, 0, 1.0)
+	story = Story.new(); story.process_mode = Node.PROCESS_MODE_PAUSABLE
+	add_child(story)
+	if testing:
+		print("  loaded in %d ms, %d ms after launch" % [Time.get_ticks_msec() - began, Time.get_ticks_msec()])
+		ready_to_play = true
+		var t := Node.new()
+		var test: GDScript = load("res://scripts/selftest.gd")
+		if test == null or not test.can_instantiate(): # do not sit there until somebody gives up
+			get_tree().quit(3)
+			return
+		t.set_script(test)
+		add_child(t)
+		return
+	await warm()
+	ui.loading(false)
+	ready_to_play = true
+	story.menu()
 
 
 func _inputs() -> void:
-	var keys := {forward = [KEY_W, KEY_UP], back = [KEY_S, KEY_DOWN], left = [KEY_A, KEY_LEFT], right = [KEY_D, KEY_RIGHT], run = [KEY_SHIFT], reload = [KEY_R], torch = [KEY_F], use = [KEY_E], more = [KEY_N], skip = [KEY_SPACE]}
+	var keys := {forward = [KEY_W, KEY_UP], back = [KEY_S, KEY_DOWN], left = [KEY_A, KEY_LEFT], right = [KEY_D, KEY_RIGHT], run = [KEY_SHIFT], reload = [KEY_R], torch = [KEY_F], use = [KEY_E], skip = [KEY_SPACE], crouch = [KEY_C, KEY_CTRL], shove = [KEY_V], gun1 = [KEY_1], gun2 = [KEY_2], heal = [KEY_H], goal = [KEY_TAB]}
 	for a: String in keys:
 		if InputMap.has_action(a):
 			continue
@@ -123,115 +161,115 @@ func _inputs() -> void:
 			var e := InputEventKey.new()
 			e.physical_keycode = k
 			InputMap.action_add_event(a, e)
-	for a: Array in [["fire", MOUSE_BUTTON_LEFT], ["aim", MOUSE_BUTTON_RIGHT]]:
+	for a: Array in [["fire", MOUSE_BUTTON_LEFT], ["aim", MOUSE_BUTTON_RIGHT], ["shove", MOUSE_BUTTON_MIDDLE], ["next", MOUSE_BUTTON_WHEEL_DOWN], ["next", MOUSE_BUTTON_WHEEL_UP]]:
 		if not InputMap.has_action(a[0]):
 			InputMap.add_action(a[0])
-			var e := InputEventMouseButton.new()
-			e.button_index = a[1]
-			InputMap.action_add_event(a[0], e)
+		if InputMap.action_get_events(a[0]).any(func(q: InputEvent) -> bool: return q is InputEventMouseButton and q.button_index == a[1]):
+			continue
+		var e := InputEventMouseButton.new()
+		e.button_index = a[1]
+		InputMap.action_add_event(a[0], e)
 
 
+# ------------------------------------------------------------------ sound
 func _audio() -> void:
 	if AudioServer.get_bus_index("Room") < 0:
 		AudioServer.add_bus()
 		var b := AudioServer.bus_count - 1
 		AudioServer.set_bus_name(b, "Room")
-		var r := AudioEffectReverb.new()
-		r.room_size = .62; r.damping = .45; r.wet = .20; r.dry = .92; r.hipass = .12
-		AudioServer.add_bus_effect(b, r)
+		AudioServer.add_bus_effect(b, AudioEffectReverb.new())
+		AudioServer.add_bus_effect(0, AudioEffectLowPassFilter.new())
 		AudioServer.add_bus_effect(0, AudioEffectHardLimiter.new())
-	for i in 14:
+	_reverb = AudioServer.get_bus_effect(AudioServer.get_bus_index("Room"), 0)
+	_reverb.room_size = .62; _reverb.damping = .45; _reverb.wet = .20; _reverb.dry = .92; _reverb.hipass = .12
+	_muffle = AudioServer.get_bus_effect(0, 0)
+	_muffle.cutoff_hz = 20500.
+	for i in 16:
 		var p := AudioStreamPlayer.new()
 		add_child(p)
 		_voices.append(p)
-	for i in 26:
+	for i in 34:
 		var p := AudioStreamPlayer3D.new()
 		p.bus = "Room"; p.unit_size = 4.5; p.max_db = 5.
 		add_child(p)
 		_voices3.append(p)
+	_drone = _bed("drone", -13.); _tense = _bed("tense", -60.); _tinnitus = _bed("tinnitus", -70.)
+
+
+func _bed(n: String, db: float) -> AudioStreamPlayer:
 	var d := AudioStreamPlayer.new()
-	d.stream = Lib.looped("drone"); d.volume_db = -13.
+	d.stream = Lib.looped(n); d.volume_db = db
 	add_child(d)
 	d.play()
+	return d
 
 
-# ------------------------------------------------------------------ level
-func _level() -> void:
-	var room: Node3D = load("res://assets/mesh/room.glb").instantiate()
-	add_child(room)
-	for m in Lib.dress(room):
-		var g := String(m.get_parent().name)
-		var n := String(m.name)
-		m.layers = 1
-		if g.begins_with("lamp") and n.contains("bulb"):
-			var b := Lib.mat("bulb").duplicate() as StandardMaterial3D
-			m.set_surface_override_material(0, b)
-			_bulbs[g] = b
-		if n.contains("glow") or n.contains("bulb") or n.contains("xray") or n.contains("tube") or n.contains("glass"):
-			m.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
-		if n.contains("glass"):
-			continue
-		var body := StaticBody3D.new()
-		body.collision_layer = 1; body.collision_mask = 0
-		body.set_meta("metal", n.contains("steel") or n.contains("paint"))
-		var c := CollisionShape3D.new()
-		c.shape = m.mesh.create_trimesh_shape()
-		body.add_child(c)
-		m.add_child(body)
-	for n in ["doorL", "doorR"]:
-		_doors.append(room.find_child(n, true, false))
-	# plain boxes for walking, ragdolls and the navigation mesh
-	var solids: Array = JSON.parse_string(FileAccess.get_file_as_string("res://assets/mesh/room_solids.json"))
-	var walk := StaticBody3D.new()
-	walk.collision_layer = 2; walk.collision_mask = 0
-	var pm := PhysicsMaterial.new(); pm.friction = 1.0
-	walk.physics_material_override = pm
-	add_child(walk)
-	var geo := NavigationMeshSourceGeometryData3D.new()
-	for s: Array in solids:
-		var lo := Vector3(s[0], s[1], s[2])
-		var hi := Vector3(s[3], s[4], s[5])
-		var c := CollisionShape3D.new()
-		var b := BoxShape3D.new(); b.size = hi - lo
-		c.shape = b; c.position = (lo + hi) * .5
-		walk.add_child(c)
-		var bm := BoxMesh.new(); bm.size = hi - lo
-		geo.add_faces(bm.get_faces(), Transform3D(Basis(), (lo + hi) * .5))
-	_door_block = StaticBody3D.new()
-	_door_block.collision_layer = 2
-	var dc := CollisionShape3D.new()
-	var db := BoxShape3D.new(); db.size = Vector3(1.8, 2.3, .1)
-	dc.shape = db; dc.position = Vector3(0, 1.15, -4.15)
-	_door_block.add_child(dc)
-	add_child(_door_block)
-	var map := get_world_3d().navigation_map
-	NavigationServer3D.map_set_cell_size(map, .1)
-	NavigationServer3D.map_set_cell_height(map, .1)
-	var nav := NavigationMesh.new()
-	nav.cell_size = .1; nav.cell_height = .1; nav.agent_radius = .3; nav.agent_height = 1.6; nav.agent_max_climb = .1
-	NavigationServer3D.bake_from_source_geometry_data(nav, geo)
-	var reg := NavigationRegion3D.new()
-	reg.navigation_mesh = nav
-	add_child(reg)
-	# old blood: something happened here before you woke up
-	seed(11)
-	var f := func(n: String, p: Vector3, nr: Vector3, s: float, up := Vector3.ZERO) -> void: _old.append([n, p, nr, s, up])
-	f.call("smear", Vector3(.1, 0, -2.6), Vector3.UP, 1.3, Vector3(.1, 0, 1)); f.call("smear", Vector3(.25, 0, -3.7), Vector3.UP, 1.3, Vector3(0, 0, 1)); f.call("smear", Vector3(.1, 0, -5.4), Vector3.UP, 1.4, Vector3(-.1, 0, 1)); f.call("smear", Vector3(-.2, 0, -6.9), Vector3.UP, 1.4, Vector3(-.2, 0, 1))
-	f.call("pool0", Vector3(-3.55, 0, -1.6), Vector3.UP, 1.5); f.call("splat1", Vector3(-2.9, 0, -.9), Vector3.UP, .9); f.call("drip1", Vector3(1.35, 1.25, -4.0), Vector3.BACK, 1.5, Vector3.UP); f.call("spray0", Vector3(-1.9, 1.7, -4.0), Vector3.BACK, 1.6, Vector3(.6, 1, 0)); f.call("drip0", Vector3(5.0, 1.55, .1), Vector3.LEFT, 1.4, Vector3.UP); f.call("splat2", Vector3(.75, 0, 2.3), Vector3.UP, 1.1); f.call("drip2", Vector3(-1.6, 1.4, -8.1), Vector3.RIGHT, 1.7, Vector3.UP); f.call("pool1", Vector3(-.7, 0, -9.0), Vector3.UP, 1.4)
-	randomize()
+## a sound that stays in one place: a humming lamp, a leaking pipe
+func hum(n: String, at: Vector3, db: float, unit := 1.6) -> AudioStreamPlayer3D:
+	var p := AudioStreamPlayer3D.new()
+	p.stream = Lib.looped(n); p.volume_db = db; p.unit_size = unit; p.position = at; p.bus = "Room"; p.max_distance = 16.
+	p.process_mode = Node.PROCESS_MODE_PAUSABLE
+	add_child(p)
+	p.play(randf() * p.stream.get_length())
+	return p
 
 
-var _old: Array = []
-var _dressed := false
+## what never stops: machines, leaks, dripping
+func _rooms() -> void:
+	_fan = hum("fan", Vector3(4.3, 3., -60.5), -9., 2.4)
+	for z: float in [-57.6, -61.6]: hum("boiler", Vector3(-6.4, 1.4, z), -8., 2.2)
+	hum("generator", Vector3(1.7, .9, -57.6), -13., 2.2)
+	hum("dripping", Vector3(-2.5, 1.2, -44.6), -10., 2.4)
+	hum("dripping", Vector3(-7.2, 1.0, -21.4), -22., 1.6)
+	hum("buzz", Vector3(-6.2, 1.2, -21.5), -20., 1.2)
+	hum("buzz", Vector3(0, 2.75, -10.6), -21., 1.4)
+	for a: Array in [[Vector3(-1.30, 1.80, -49.24), Vector3(-1, -.45, .25), .8], [Vector3(-3.60, 2.36, -51.2), Vector3(.8, -1, .1), .7], [Vector3(-9.05, 2.98, -60.0), Vector3(1, -.55, .1), 1.], [Vector3(-3.92, 1.06, -57.25), Vector3(.8, .25, .5), .8], [Vector3(-7.36, 3.02, -30.6), Vector3(.5, -1, 0), .55]]:
+		var k: float = a[2]
+		var p := fx.cloud_from(a[0], a[1], Color(.78, .80, .82, .030 * k), int(30 * k), 1.9, 3.4 * k, 1.05 * k, .75)
+		hum("steam", a[0], linear_to_db(k) - 11., 1.3)
+		steam.append(p)
 
 
-func _dress_blood() -> void:
-	_dressed = true
-	for o: Array in _old:
-		fx.decal(o[0], o[1], o[2], o[3], o[4]).modulate = Color(.42, .38, .36)
+# ------------------------------------------------------------------ sharp only while you hold still
+func _blur() -> void:
+	_mb = MeshInstance3D.new()
+	var q := QuadMesh.new(); q.size = Vector2(2, 2)
+	_mb.mesh = q; _mb.extra_cull_margin = 16384.; _mb.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF; _mb.gi_mode = GeometryInstance3D.GI_MODE_DISABLED
+	_mb.material_override = Lib.shader_mat("blur", {}); _mb.material_override.render_priority = -128
+	player.cam.add_child(_mb)
+	_mb.position.z = -1.
 
 
-func _lights() -> void:
+func _blur_step(dt: float) -> void:
+	var c := player.cam
+	var now_ := c.get_camera_projection() * Projection(c.global_transform.affine_inverse())
+	var m: ShaderMaterial = _mb.material_override
+	var jump := c.global_position.distance_to(_cam_was) > .6
+	m.set_shader_parameter("seen", now_); m.set_shader_parameter("was", _view_was)
+	m.set_shader_parameter("shutter", 0. if jump or ui.blur < .02 else clampf(ui.blur * .022 * maxf(Engine.time_scale, .01) / maxf(dt, .001), 0., 1.6))
+	_view_was = now_; _cam_was = c.global_position
+
+
+func _listen(dt: float) -> void:
+	var r := Level.room_at(player.cam.global_position)
+	if r != "":
+		_here = r
+		var a: Array = Level.ROOMS[r]
+		var k := 1. - exp(-2.5 * dt)
+		_reverb.room_size = lerpf(_reverb.room_size, a[5], k); _reverb.damping = lerpf(_reverb.damping, a[6], k); _reverb.wet = lerpf(_reverb.wet, a[7], k)
+	ring = maxf(0., ring - dt * .20)
+	var close := 99. # whoever is after you, and how near
+	for m in monsters:
+		if not m.dead and m.state == "hunt": close = minf(close, m.global_position.distance_to(player.global_position))
+	var fear := clampf(1.05 - close * .085, 0., .85)
+	tension = lerpf(tension, fear, 1. - exp(-.9 * dt)) if fear > tension else maxf(fear, tension - dt * .10)
+	_tense.volume_db = lerpf(_tense.volume_db, linear_to_db(maxf(.001, tension * .55)), 1. - exp(-1.6 * dt))
+	_tinnitus.volume_db = linear_to_db(maxf(.0003, pow(clampf(ring - .25, 0., 1.), 2.) * .10))
+	_muffle.cutoff_hz = lerpf(_muffle.cutoff_hz, (20500. - 16500. * smoothstep(.3, 1.2, ring)) * (1. if player.health > 25. or player.dead else .35) * (.12 if get_tree().paused else 1.), 1. - exp(-5. * dt))
+
+
+# ------------------------------------------------------------------ picture
+func _picture() -> void:
 	env = Environment.new()
 	env.background_mode = Environment.BG_COLOR
 	env.background_color = Color.BLACK
@@ -257,162 +295,53 @@ func _lights() -> void:
 	var we := WorldEnvironment.new()
 	we.environment = env
 	add_child(we)
-	_lamp_a = _spot(Vector3(1.75, 2.34, .45), Vector3(.12, -1, .02), 48., 5.2, 4.6, Color(1, .90, .72))
-	_lamp_b = _spot(Vector3(-1.55, 2.34, .35), Vector3(-.1, -1, -.48), 44., 5.0, 1.2, Color(.92, .96, 1))
-	var x := OmniLight3D.new() # x-ray viewer glow
-	x.position = Vector3(4.62, 1.75, -1.2); x.light_color = Color(.62, .84, 1); x.light_energy = .55; x.omni_range = 4.2; x.shadow_enabled = true; x.light_specular = 0.
-	add_child(x)
-	_hall = OmniLight3D.new()
-	_hall.position = Vector3(0, 2.75, -10.6); _hall.light_color = Color(.70, .92, .84); _hall.light_energy = 1.7; _hall.omni_range = 9.; _hall.shadow_enabled = true; _hall.light_volumetric_fog_energy = 1.2; _hall.light_specular = .4
-	add_child(_hall)
-	var hum := AudioStreamPlayer3D.new()
-	hum.stream = Lib.looped("buzz"); hum.volume_db = -20.; hum.unit_size = 1.6; hum.position = _lamp_a.position
-	add_child(hum)
-	hum.play()
 
 
-func _spot(at: Vector3, dir: Vector3, angle: float, rng: float, e: float, c: Color) -> SpotLight3D:
-	var s := SpotLight3D.new()
-	add_child(s)
-	s.global_transform = Transform3D(Basis.looking_at(dir.normalized(), Vector3.RIGHT), at)
-	s.spot_angle = angle; s.spot_range = rng; s.light_energy = e; s.light_color = c; s.shadow_enabled = true; s.light_size = .16; s.light_specular = .12; s.spot_angle_attenuation = .55; s.light_volumetric_fog_energy = .22; s.light_indirect_energy = 1.5
-	s.shadow_bias = .03
-	return s
-
-
-# ------------------------------------------------------------------ interface
-func _interface() -> void:
-	var l := CanvasLayer.new()
-	add_child(l)
-	var r := ColorRect.new()
-	r.set_anchors_preset(Control.PRESET_FULL_RECT); r.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	post = Lib.shader_mat("post", {noise = Lib.tex("flesh"), drops = Lib.tex("splat1_a")})
-	r.material = post
-	l.add_child(r)
-	var l2 := CanvasLayer.new()
-	l2.layer = 2
-	add_child(l2)
-	var font := SystemFont.new()
-	font.font_names = PackedStringArray(["Bahnschrift", "Segoe UI", "Arial"])
-	font.font_weight = 500
-	var mk := func(size: int, preset: int, al: int) -> Label:
-		var t := Label.new()
-		t.add_theme_font_override("font", font); t.add_theme_font_size_override("font_size", size)
-		t.add_theme_color_override("font_color", Color(.92, .90, .84)); t.add_theme_color_override("font_shadow_color", Color(0, 0, 0, .9)); t.add_theme_constant_override("shadow_offset_y", 2); t.add_theme_constant_override("shadow_outline_size", 5)
-		t.set_anchors_and_offsets_preset(preset, Control.PRESET_MODE_MINSIZE, 0)
-		t.horizontal_alignment = al
-		t.mouse_filter = Control.MOUSE_FILTER_IGNORE
-		l2.add_child(t)
-		return t
-	_sub = mk.call(27, Control.PRESET_BOTTOM_WIDE, HORIZONTAL_ALIGNMENT_CENTER)
-	_sub.offset_top = -170; _sub.offset_bottom = -90; _sub.offset_left = 120; _sub.offset_right = -120
-	_sub.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
-	_prompt = mk.call(22, Control.PRESET_CENTER, HORIZONTAL_ALIGNMENT_CENTER)
-	_prompt.offset_left = -300; _prompt.offset_right = 300; _prompt.offset_top = 60; _prompt.offset_bottom = 100
-	_ammo = mk.call(34, Control.PRESET_BOTTOM_RIGHT, HORIZONTAL_ALIGNMENT_RIGHT)
-	_ammo.offset_left = -240; _ammo.offset_right = -46; _ammo.offset_top = -86; _ammo.offset_bottom = -36
-	_pause = mk.call(24, Control.PRESET_FULL_RECT, HORIZONTAL_ALIGNMENT_CENTER)
-	_pause.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
-	_pause.process_mode = Node.PROCESS_MODE_ALWAYS
-	_pause.visible = false
-	_dot = Control.new()
-	_dot.set_anchors_preset(Control.PRESET_CENTER); _dot.mouse_filter = Control.MOUSE_FILTER_IGNORE
-	_dot.draw.connect(func() -> void: _dot.draw_circle(Vector2.ZERO, 1.8, Color(1, 1, 1, .55), true, -1., true))
-	l2.add_child(_dot)
-	process_mode = Node.PROCESS_MODE_ALWAYS
-	for n in get_children():
-		if n is Player or n is Fx or n is AudioStreamPlayer3D:
-			n.process_mode = Node.PROCESS_MODE_PAUSABLE
-
-
-func say(text: String, hold := 0.0) -> void:
-	_line += 1
-	var id := _line
-	_sub.text = text
-	_sub.modulate.a = 1.
-	var left := hold if hold > 0 else 1.6 + text.length() * .052
-	while left > 0. and not _skip:
-		await get_tree().process_frame
-		if not get_tree().paused:
-			left -= get_process_delta_time()
-	if id == _line:
-		_sub.text = ""
-
-
-func radio(text: String) -> void:
-	if _skip:
-		return
-	play("radio", null, -15., randf_range(.9, 1.1))
-	await say("MARA:  " + text)
-	if _skip:
-		return
-	await get_tree().create_timer(.35, false).timeout
-
-
+# ------------------------------------------------------------------ pausing
 func _input(e: InputEvent) -> void:
-	if testing:
+	if testing or not ready_to_play:
 		return
 	if e is InputEventKey and e.pressed and not e.echo:
 		match e.physical_keycode:
-			KEY_ESCAPE: _set_pause(not get_tree().paused)
+			KEY_ESCAPE: if story.mode != "menu": pause(not get_tree().paused)
 			KEY_F11: DisplayServer.window_set_mode(DisplayServer.WINDOW_MODE_WINDOWED if DisplayServer.window_get_mode() == DisplayServer.WINDOW_MODE_FULLSCREEN else DisplayServer.WINDOW_MODE_FULLSCREEN)
-			KEY_Q:
-				if get_tree().paused: get_tree().quit()
-			KEY_BRACKETLEFT: player.sens = maxf(.0005, player.sens * .87); _set_pause(get_tree().paused)
-			KEY_BRACKETRIGHT: player.sens = minf(.009, player.sens * 1.15); _set_pause(get_tree().paused)
-	elif e is InputEventMouseButton and e.pressed and get_tree().paused:
-		_set_pause(false)
-		get_viewport().set_input_as_handled()
 
 
 func _notification(w: int) -> void:
-	if w == NOTIFICATION_APPLICATION_FOCUS_OUT and not testing and _pause:
-		_set_pause(true)
+	if w == NOTIFICATION_APPLICATION_FOCUS_OUT and not testing and ready_to_play and story and story.mode != "menu" and not story.over:
+		pause(true)
 
 
-func _set_pause(on: bool) -> void:
+func pause(on: bool) -> void:
 	get_tree().paused = on
-	_pause.visible = on
-	_pause.text = "PAUSED\n\nClick to carry on\n\nW A S D  move      Shift  run      Mouse  look\nLeft click  shoot      Right click  aim      R  reload\nF  torch      E  pick up      N  bring another one\n\n[  ]  mouse speed  %.1f      F11  window      Q  quit" % (player.sens * 1000.)
-	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if on else Input.MOUSE_MODE_CAPTURED
+	ui.pause(on)
+	Input.mouse_mode = Input.MOUSE_MODE_VISIBLE if on or story.mode == "menu" else Input.MOUSE_MODE_CAPTURED
 
 
-# ------------------------------------------------------------------ the scene
-func _opening() -> void:
-	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
-	_put_pistol()
-	var c := player.cam
-	var bed := Vector3(-1.55, 1.02, 1.28)
-	c.global_transform = Transform3D(Basis.from_euler(Vector3(1.25, 0, .10)), bed)
-	await warm()
-	_skip = _seen # the second time you wake up, you know where you are
-	await radio("...hello? Is that breathing? Oh, thank God.")
-	_black_to = 0.
-	await radio("You are in the mortuary. You're not dead. Not yet.")
-	var up := Vector3(-1.45, 1.36, .95)
-	var stand := Vector3(-.62, 1.62, 1.0)
-	if not _skip:
-		var t := create_tween().set_trans(Tween.TRANS_SINE).set_ease(Tween.EASE_IN_OUT)
-		t.tween_method(func(k: float) -> void: c.global_transform = Transform3D(Basis(Quaternion.from_euler(Vector3(1.25, 0, .10)).slerp(Quaternion.from_euler(Vector3(-.12, -.35, .05)), k)), bed.lerp(up, k)), 0., 1., 1.9)
-		t.tween_interval(.3)
-		t.tween_method(func(k: float) -> void: c.global_transform = Transform3D(Basis(Quaternion.from_euler(Vector3(-.12, -.35, .05)).slerp(Quaternion.from_euler(Vector3(-.10, -.95, 0)), k)), up.lerp(stand, k) + Vector3(0, -sin(k * PI) * .10, 0)), 0., 1., 1.5)
-		await t.finished
-	_black_to = 0.
-	_skip = false
-	_seen = true
-	player.yaw = -.95
-	player.pitch = -.10
-	player.control = true
-	player.torch.visible = true
-	play("torch", null, -8.)
-	await radio("The gas took everyone else. What is left of them still walks.")
-	if not player.armed:
-		await radio("There's a pistol on the other table, under the lamp. Take it.")
+func restart() -> void:
+	get_tree().paused = false
+	Engine.time_scale = 1.
+	get_tree().reload_current_scene()
+
+
+func spawn(at: Vector3, kind := "crew", state := "idle", face := INF) -> Monster:
+	var m := Monster.new()
+	m.kind = kind
+	m.position = at
+	m.yaw = face if face != INF else atan2(player.global_position.x - at.x, player.global_position.z - at.z)
+	m.state = state
+	m.process_mode = Node.PROCESS_MODE_PAUSABLE
+	add_child(m)
+	monsters.append(m)
+	if story and story.truth: # once the lights are on, nobody is a monster any more
+		m.reveal(true); m.plead()
+	return m
 
 
 ## draws every effect once behind the black screen, so nothing stutters the first time it is seen
 func warm() -> void:
 	var began := Time.get_ticks_msec()
+	if testing: print("  warm-up starts %d ms after launch" % began)
 	AudioServer.set_bus_mute(0, true)
 	var c := player.cam
 	var was := c.global_transform
@@ -420,27 +349,37 @@ func warm() -> void:
 	player.control = false
 	c.global_transform = Transform3D(Basis(), Vector3(0, 1.5, 1.4))
 	player.arms.visible = true
-	var m := spawn(Vector3(0, 0, -1.2))
-	m.set_physics_process(false)
-	Lib.split_mesh("monster", 1.115)
-	Lib.split_mesh("monster_lo", 1.115)
+	var ms: Array[Monster] = []
+	for i in Monster.KINDS.size():
+		var m := spawn(Vector3(-1.2 + i * .8, 0, -1.2), Monster.KINDS.keys()[i])
+		m.set_physics_process(false)
+		ms.append(m)
 	await get_tree().process_frame
 	var at := Vector3(0, 1.2, -.4)
-	for i in 5:
-		fx.jet(at, Vector3(i - 2, 1, 0)); fx.spatter(at, Vector3.UP); fx.wound(at, Vector3.FORWARD, at, 1.); fx.impact(Vector3(i * .1, 1.9, -4.), Vector3.BACK, Vector3.FORWARD, i % 2 == 0); fx.muzzle_smoke(at, Vector3.UP)
+	for i in 6:
+		fx.jet(at, Vector3(i - 2, 1, 0)); fx.spatter(at, Vector3.UP); fx.wound(at, Vector3.FORWARD, at, 1.); fx.impact(Vector3(i * .1, 1.9, -4.), Vector3.BACK, Vector3.FORWARD, ["metal", "stone", "wood", "glass", "cloth", "plastic"][i]); fx.muzzle_smoke(at, Vector3.UP); fx.splash(at)
 		await get_tree().process_frame
-	fx.gibs(at, Vector3.UP, 4, 3); fx.casing(at, Vector3.UP); fx.pool(Vector3(0, 0, -.5), .5)
-	player.arms._flash.visible = true
-	m.sever("faL", Vector3.FORWARD, 1.); m._pop(Vector3.FORWARD); m.sever("head", Vector3.FORWARD, 1.); m.die(Vector3.FORWARD, 1., 2); m.halve(Vector3.FORWARD, 1.)
-	for i in 24:
-		player.arms._flash.visible = i < 6
+	fx.gibs(at, Vector3.UP, 4, 3); fx.casing(at, Vector3.UP); fx.casing(at, Vector3.UP, true); fx.pool(Vector3(0, 0, -.5), .5); fx.footprint(Vector3(.3, 0, -.5), Vector3.FORWARD, true, 1.)
+	player.arms.flash(true)
+	player.arms.show_all(true)
+	for m in ms:
+		Lib.split_mesh(m.mesh_name()); Lib.split_mesh(m.mesh_name() + "_lo")
+	ms[0].sever("faL", Vector3.FORWARD, 1.); ms[0].pop(Vector3.FORWARD); ms[0].sever("head", Vector3.FORWARD, 1.); ms[0].die(Vector3.FORWARD, 1., 2); ms[0].halve(Vector3.FORWARD, 1.)
+	for i in 26:
+		player.arms.flash(i < 6)
+		if i == 10:
+			for m in ms: m.reveal(true)
+		if ui.sharp > .97 and (i == 19 or i == 23): ui.eased = 1 if i == 19 else 0; ui.quality() # the other way of smoothing, too
+		c.global_transform.origin = Vector3(0, 1.5, 1.4) if i < 18 else Vector3(-2.5, 1.5, [-15, -25, -44, -55][i % 4])
 		await get_tree().process_frame
-	monsters.erase(m)
-	m.queue_free()
-	kills = 0
+	for m in ms:
+		monsters.erase(m)
+		m.queue_free()
+	kills = 0; story.names.clear(); story.begged = 0; story._flags.clear(); story.hush_all()
 	await get_tree().process_frame
 	fx.clear()
-	_dress_blood()
+	story.dress()
+	player.arms.show_all(false)
 	player.arms.visible = player.armed
 	c.global_transform = was
 	player.control = held
@@ -450,139 +389,44 @@ func warm() -> void:
 	if testing: print("  warm-up took %d ms, %d ms after launch" % [Time.get_ticks_msec() - began, Time.get_ticks_msec()])
 
 
-func _put_pistol() -> void:
-	_pickup = load("res://assets/mesh/pistol.glb").instantiate()
-	add_child(_pickup)
-	Lib.dress(_pickup)
-	_pickup.global_transform = Transform3D(Basis.from_euler(Vector3(0, .9, PI / 2)), Vector3(1.62, .892, .30))
+var _gpu := 8.
+var _settle := 4.
+var _light := 0.
+var _patience := 9.
+var _raised := -99.
 
 
-func _take() -> void:
-	_pickup.queue_free()
-	_pickup = null
-	_prompt.text = ""
-	player.arm()
-	radio("Good. Anything that comes through that door is not a person. Remember that.")
-	await get_tree().create_timer(2.4, false).timeout
-	for i in 3:
-		play("door_slam", Vector3(0, 1.2, -4.2), -8. + i * 2., randf_range(1.1, 1.25))
-		for d in _doors:
-			d.rotation.y = .05 * (1 if d.name == "doorR" else -1)
-		await get_tree().create_timer(.07, false).timeout
-		for d in _doors:
-			d.rotation.y = 0.
-		await get_tree().create_timer(randf_range(.45, .8), false).timeout
-	open_doors()
-	spawn(Vector3(0, 0, -5.4)).wake()
-	radio("Shoot it!")
-
-
-func open_doors() -> void:
-	if _door_open:
-		return
-	_door_open = true
-	_door_block.queue_free()
-	play("door_slam", Vector3(0, 1.2, -4.2), 4., .95)
-
-
-func spawn(at: Vector3) -> Monster:
-	var m := Monster.new()
-	m.position = at
-	m.yaw = atan2(player.global_position.x - at.x, player.global_position.z - at.z)
-	m.process_mode = Node.PROCESS_MODE_PAUSABLE
-	add_child(m)
-	monsters.append(m)
-	while monsters.size() > 14: # the oldest body goes once it is out of the way
-		var i := monsters.find_custom(func(q: Monster) -> bool: return q.dead)
-		if i < 0:
-			break
-		monsters[i].queue_free()
-		monsters.remove_at(i)
-	return m
-
-
-func _after_kill() -> void:
-	if testing and not story:
-		return
-	if monsters.any(func(m: Monster) -> bool: return not m.dead) or _queue > 0:
-		return
-	_wave += 1
-	match _wave:
-		1: radio("Clean. See? Nothing behind the eyes.")
-		2: radio("They were wearing something orange. Did you notice? ...Never mind.")
-		4: radio("Don't listen to the sounds they make. It isn't words.")
-	_queue = mini(1 + _wave / 2, 4)
-	_spawn_t = 5.5
-
-
-func player_died() -> void:
-	_over = true
-	_black_to = .72
-	play("death1", null, -8.)
-	await get_tree().create_timer(1.6, false).timeout
-	_line += 1
-	_sub.text = "They held you down.\nClick to wake up again."
-
-
-func _unhandled_input(e: InputEvent) -> void:
-	if e.is_action_pressed("skip") and not player.control and not _seen:
-		_skip = true
-		_line += 1
-		_sub.text = ""
-		_said.skip = true
-	if _over and _sub.text != "" and e.is_action_pressed("fire"):
-		get_tree().reload_current_scene()
-	elif e.is_action_pressed("use") and _pickup and _near_pistol():
-		_take()
-	elif e.is_action_pressed("more") and _door_open and not _over:
-		_queue += 1
-		if _spawn_t < 0:
-			_spawn_t = .1
-
-
-func _near_pistol() -> bool:
-	var d := _pickup.global_position - player.cam.global_position
-	return player.control and d.length() < 1.75 and d.normalized().dot(-player.cam.global_basis.z) > .80
+## draws a little less while the graphics card cannot keep up with 60 a second, and everything again when it can
+func _keep_up(dt: float, ms: float) -> void:
+	_gpu = lerpf(_gpu, ms, 1. - exp(-dt * 2.))
+	_settle -= dt; _raised += dt
+	if _settle > 0.: return
+	if _gpu > 15.6 and ui.eased < 3:
+		if _raised < 25.: _patience = minf(_patience * 2., 150.) # it was too early to go up
+		ui.eased += 1; ui.quality(); _settle = 2.; _light = 0.
+	elif _gpu < 10.4 and ui.eased > 0:
+		_light += dt
+		if _light > _patience: ui.eased -= 1; ui.quality(); _settle = 2.; _light = 0.; _raised = 0.
+	else: _light = 0.
 
 
 func _process(dt: float) -> void:
-	if not _dressed: _dress_blood()
+	if not ready_to_play or player == null:
+		return
+	_listen(dt)
 	if get_tree().paused:
 		return
+	if not testing: _keep_up(minf(dt / maxf(Engine.time_scale, .01), .1), RenderingServer.viewport_get_measured_render_time_gpu(get_viewport().get_viewport_rid()))
 	var tight := Time.get_ticks_msec() < _slow_until
 	if not testing or slowmo:
 		var ts := move_toward(Engine.time_scale, .20 if tight else 1., (dt / maxf(Engine.time_scale, .01)) * (30. if tight else 3.2))
 		Engine.time_scale = ts
 		Engine.physics_ticks_per_second = 120 if ts > .6 else 360 # finer steps, so slow motion stays smooth
 	now += dt
-	_black = move_toward(_black, _black_to, dt * .55)
-	post.set_shader_parameter("t", now); post.set_shader_parameter("black", _black); post.set_shader_parameter("hurt", player.hurt_flash); post.set_shader_parameter("low", clampf(1. - player.health / 45., 0, 1)); post.set_shader_parameter("lens", player.blood_lens); post.set_shader_parameter("ads", player.ads)
-	_ammo.text = ("%d" % player.ammo) if player.armed and not player.dead else ""
-	_ammo.modulate = Color(1, .35, .25) if player.ammo <= 3 else Color.WHITE
-	_dot.visible = player.control and player.armed and player.ads < .4 and not player.dead
-	_dot.queue_redraw()
-	if _pickup:
-		_prompt.text = "E   take the pistol" if _near_pistol() else ""
-	elif player.armed and player.ammo == 0 and not player.arms.busy():
-		_prompt.text = "R   reload"
-	elif _prompt.text != "":
-		_prompt.text = ""
-	if _door_open and _door_t < 1.:
-		_door_t = minf(1., _door_t + dt * 3.2)
-		var k := 1. - pow(1. - _door_t, 3.)
-		for d in _doors:
-			d.rotation.y = (1.62 if d.name == "doorR" else -1.62) * (k + sin(_door_t * PI * 2.) * .03)
-	if _spawn_t >= 0:
-		_spawn_t -= dt
-		if _spawn_t < 0 and _queue > 0:
-			_queue -= 1
-			spawn(Vector3(randf_range(-.8, .4), 0, randf_range(-12.2, -10.8))).wake()
-			_spawn_t = randf_range(1.2, 3.) if _queue > 0 else -1.
-	# tired lamps
-	var a := .84 + .10 * sin(now * 1.3) * sin(now * .7) - (.62 if sin(now * 43.) * sin(now * 3.1) > .82 else 0.)
-	_lamp_a.light_energy = 4.6 * a
-	var b := 1. if sin(now * 29.) * sin(now * 5.3) + sin(now * 1.9) * .5 > .1 else .08
-	_lamp_b.light_energy = 1.2 * b
-	if _bulbs.has("lampA"): _bulbs.lampA.emission_energy_multiplier = 3.4 * a
-	if _bulbs.has("lampB"): _bulbs.lampB.emission_energy_multiplier = 1.1 * b
-	_hall.light_energy = 1.7 * (1. if sin(now * 23.) + sin(now * 2.3) * 1.6 > -1.7 else .15) # a dying tube in the corridor; pale, so blood stands out against it
+	black = move_toward(black, black_to, dt * .55)
+	post.set_shader_parameter("t", now); post.set_shader_parameter("black", black); post.set_shader_parameter("hurt", player.hurt_flash); post.set_shader_parameter("low", clampf(1. - player.health / 45., 0, 1)); post.set_shader_parameter("lens", player.blood_lens); post.set_shader_parameter("ads", player.ads)
+	post.set_shader_parameter("ring", ring); post.set_shader_parameter("sick", story.sick)
+	_blur_step(dt)
+	_fan.pitch_scale = lerpf(_fan.pitch_scale, 1. if level.power else .45, 1. - exp(-.6 * dt))
+	var c := player.cam.global_position
+	fx.motes.global_position = c - player.cam.global_basis.z * 2.

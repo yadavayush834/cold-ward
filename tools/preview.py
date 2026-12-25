@@ -6,6 +6,7 @@ root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 bpy.ops.wm.read_factory_settings(use_empty=True)
 sc = bpy.context.scene
 PAL = np.array([[.62,.50,.42],[.62,.50,.42],[.55,.42,.36],[.9,.9,.8],[.85,.78,.6],[.10,.13,.2],[.12,.1,.09],[.8,.3,.08]], np.float32)
+MAN = np.array([[.62,.46,.36],[.62,.46,.36],[.08,.08,.09],[.75,.30,.05],[.06,.08,.14],[.05,.05,.05],[.75,.72,.62],[.35,.45,.5],[.10,.10,.11],[.75,.35,.45],[.12,.12,.12],[.1,.06,.04],[.12,.38,.38],[.45,.62,.72],[.8,.8,.8],[.55,.65,.72],[.80,.62,.06],[.55,.50,.42],[.55,.58,.6],[.07,.07,.07],[.85,.85,.85],[.7,.7,.7],[.9,.9,.9],[.5,.5,.5]], np.float32)
 cache = {}
 def load(name):
     if name in cache: return cache[name]
@@ -17,7 +18,7 @@ def load(name):
     me = bpy.data.meshes.new(name); me.vertices.add(nv); me.vertices.foreach_set("co", np.stack([P[:,0], -P[:,2], P[:,1]],1).ravel())
     me.loops.add(ni); me.loops.foreach_set("vertex_index", T.ravel()); me.polygons.add(ni//3); me.polygons.foreach_set("loop_start", np.arange(0,ni,3)); me.update(calc_edges=True)
     me.polygons.foreach_set("use_smooth", np.ones(ni//3, bool))
-    col = np.ones((nv,4), np.float32); col[:,:3] = PAL[np.rint(C[:,1]*8).astype(int)] * C[:,:1] ** 1.3
+    col = np.ones((nv,4), np.float32); col[:,:3] = (MAN[np.rint(C[:,1]*32).astype(int)] if name.startswith('man_') else PAL[np.rint(C[:,1]*8).astype(int)]) * C[:,:1] ** 1.3
     ca = me.color_attributes.new("c", "FLOAT_COLOR", "POINT"); ca.data.foreach_set("color", col.ravel())
     o = bpy.data.objects.new(name, me); sc.collection.objects.link(o); cache[name] = o; return o
 sc.render.engine = "BLENDER_WORKBENCH"; sh = sc.display.shading; sh.light = "STUDIO"; sh.color_type = "VERTEX"; sh.show_cavity = True; sh.cavity_type = "BOTH"; sh.show_shadows = True

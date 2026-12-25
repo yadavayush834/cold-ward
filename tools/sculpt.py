@@ -224,8 +224,8 @@ def rig_body(m):
     return m.rig(b, w)
 
 
-def torso():
-    g = Grid((-.60, -.012, -.185), (.60, 1.56, .215), .0066)
+def wasted(g):
+    """a starved body: what every one of them has under its rags"""
     M = dict(mirror=True)
     c, e = g.cap, g.ell
     # trunk
@@ -286,6 +286,11 @@ def torso():
     for i, (x, z, r) in enumerate(((.094, .158, .0125), (.108, .160, .0095), (.119, .154, .0088), (.129, .146, .0082), (.138, .134, .0078))):
         g.add(c((x + .002, .024, .090), (x, .0135, z), .0125, r, **M), .006)
         g.add(e((x, .019, z - .022), (r * 1.1, r * .9, r), **M), .005)
+
+
+def torso():
+    g = Grid((-.60, -.012, -.185), (.60, 1.56, .215), .0066)
+    wasted(g)
     skin = g.d - g.noise(3.4, 1, .09, .012) * .0011 - g.noise(2.2, 2, .03, .013) * .00055
     # what is left of the clothes
     nz = g.noise(3.6, 3, .30, .04)

@@ -14,6 +14,19 @@ static func tex(n: String) -> Texture2D:
 static func mesh(n: String) -> ArrayMesh:
 	if _mesh.has(n):
 		return _mesh[n]
+	var p := "res://assets/mesh/%s.res" % n
+	if ResourceLoader.exists(p): # baked by tools/bake.gd, with simpler versions for far away
+		_mesh[n] = load(p)
+	else:
+		var q := read(n)
+		var m := ArrayMesh.new()
+		m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, q[0], [], {}, q[1])
+		_mesh[n] = m
+	return _mesh[n]
+
+
+## the raw output of the sculpting tools: [arrays, format flags]
+static func read(n: String) -> Array:
 	var f := FileAccess.open("res://assets/mesh/%s.bin" % n, FileAccess.READ)
 	assert(f != null, "missing mesh " + n)
 	var nv := f.get_32()
@@ -40,31 +53,18 @@ static func mesh(n: String) -> ArrayMesh:
 		a[Mesh.ARRAY_BONES] = f.get_buffer(nv * 16).to_int32_array()
 		a[Mesh.ARRAY_WEIGHTS] = f.get_buffer(nv * 16).to_float32_array()
 	a[Mesh.ARRAY_INDEX] = f.get_buffer(ni * 4).to_int32_array()
-	var m := ArrayMesh.new()
-	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a, [], {}, flags)
-	_mesh[n] = m
-	return m
+	return [a, flags]
 
 
-## same mesh, but nothing above the line follows the bones below it and the other way round
-static func split_mesh(n: String, y: float) -> ArrayMesh:
+const WAIST := 1.115
+## same mesh, but nothing above the waist follows the bones below it and the other way round
+static func split_mesh(n: String) -> ArrayMesh:
 	var key := n + "/split"
-	if _mesh.has(key):
-		return _mesh[key]
-	var src := mesh(n)
-	var a := src.surface_get_arrays(0)
-	var p: PackedVector3Array = a[Mesh.ARRAY_VERTEX]
-	var b: PackedInt32Array = a[Mesh.ARRAY_BONES]
-	for i in p.size():
-		if absf(p[i].x) < .30 and p[i].y > .85:
-			for k in range(i * 4, i * 4 + 4):
-				if b[k] <= 2:
-					b[k] = 2 if p[i].y > y else 0
-	a[Mesh.ARRAY_BONES] = b
-	var m := ArrayMesh.new()
-	m.add_surface_from_arrays(Mesh.PRIMITIVE_TRIANGLES, a, [], {}, src.surface_get_format(0) & ~((1 << Mesh.ARRAY_MAX) - 1) & ~Mesh.ARRAY_FLAG_COMPRESS_ATTRIBUTES)
-	_mesh[key] = m
-	return m
+	if not _mesh.has(key):
+		var m: ArrayMesh = ResourceLoader.load("res://assets/mesh/%s.res" % n, "", ResourceLoader.CACHE_MODE_IGNORE)
+		RenderingServer.mesh_surface_update_skin_region(m.get_rid(), 0, 0, m.get_meta("split"))
+		_mesh[key] = m
+	return _mesh[key]
 
 
 static func shader_mat(n: String, params := {}) -> ShaderMaterial:
@@ -90,6 +90,11 @@ static func pbr(n: String, tri := 0.0, normal := 1.0) -> ORMMaterial3D:
 	return m
 
 
+static func tint(m: ORMMaterial3D, c: Color) -> ORMMaterial3D:
+	m.albedo_color = c
+	return m
+
+
 static func flat(c: Color, rough: float, metal := 0.0, glow := 0.0) -> StandardMaterial3D:
 	var m := StandardMaterial3D.new()
 	m.albedo_color = c
@@ -108,7 +113,47 @@ static func mat(n: String) -> Material:
 		return _mat[n]
 	var m: Material
 	match n:
-		"wall", "floor", "ceiling", "concrete": m = pbr(n)
+		"wall", "floor", "ceiling", "concrete", "wardwall", "lino", "brick": m = pbr(n)
+		"wallt": m = tint(pbr("wall"), Color(.80, 1.02, 1.08))
+		"wood": m = pbr("wood", .9)
+		"crate": m = tint(pbr("wood", .7), Color(1.25, 1.18, 1.0))
+		"walnut": m = pbr("walnut")
+		"linen": m = tint(pbr("cloth", .75), Color(1.25, 1.25, 1.2))
+		"mattress": m = tint(pbr("cloth", .75), Color(.45, .62, .78))
+		"scrub": m = tint(pbr("cloth", .9), Color(.22, .60, .55))
+		"jacket": m = tint(pbr("cloth", .5, .5), Color(.92, .90, .84))
+		"genset": m = tint(pbr("enamel", .9), Color(.36, .62, .46))
+		"switch": m = tint(pbr("enamel", .55), Color(.80, .86, .88))
+		"rust": m = tint(pbr("paint", 1.3), Color(.85, .45, .26))
+		"drum": m = tint(pbr("paint", 1.1), Color(.20, .42, .85))
+		"duct": m = tint(pbr("steel", .6), Color(.78, .82, .85))
+		"vinyl": m = tint(pbr("polymer", 5., .5), Color(1.05, 1.62, 1.78))
+		"red": m = flat(Color(.30, .016, .010), .34)
+		"yellow": m = flat(Color(.52, .33, .015), .5)
+		"green": m = flat(Color(.02, .15, .075), .36)
+		"greenglass":
+			m = flat(Color(.010, .16, .06), .08); m.emission_enabled = true; m.emission = Color(.01, .22, .07); m.emission_energy_multiplier = .5
+		"cork": m = flat(Color(.20, .115, .06), .95)
+		"folder": m = flat(Color(.13, .17, .20), .8)
+		"folderblue": m = flat(Color(.08, .17, .30), .45)
+		"terracotta": m = flat(Color(.25, .10, .055), .9)
+		"bark": m = flat(Color(.09, .06, .04), .95)
+		"leaf": m = flat(Color(.12, .09, .035), .9)
+		"rubber": m = flat(Color(.010, .010, .010), .8)
+		"signblue": m = flat(Color(.012, .055, .135), .35)
+		"blood": m = flat(Color(.10, .003, .002), .08)
+		"shell": m = flat(Color(.34, .014, .010), .42)
+		"shellbox": m = flat(Color(.33, .045, .015), .72)
+		"screenoff": m = flat(Color(.007, .009, .011), .07)
+		"sky": m = flat(Color(.16, .25, .42), .9, 0., .10)
+		"exit": m = flat(Color(.04, .85, .30), .5, 0., 1.6)
+		"glowr": m = flat(Color(1., .06, .02), .5, 0., 2.6)
+		"fire": m = flat(Color(1., .34, .05), .5, 0., 3.)
+		"bulk": m = flat(Color(1., .20, .07), .3, 0., 1.4)
+		"tv", "ecg": m = shader_mat("screen", {kind = 0 if n == "tv" else 1})
+		"curtain": m = shader_mat("curtain", {tex = tex("fabric_a"), tex_n = tex("fabric_n")})
+		"bag", "tubing":
+			m = flat(Color(.75, .82, .80, .34), .12); m.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA
 		"steel": m = pbr("steel", 1.1)
 		"paint": m = pbr("paint", 0.8)
 		"door": m = pbr("door", 0.55)
@@ -117,8 +162,7 @@ static func mat(n: String) -> Material:
 		"polymer": m = pbr("polymer", 7.0, 0.7)
 		"grip": m = pbr("polymer", 16.0, 1.6)
 		"paintw":
-			m = pbr("paint", 0.35, 0.4)
-			m.albedo_color = Color(1.35, 1.35, 1.25)
+			m = pbr("enamel", .6)
 		"black": m = flat(Color(0.006, 0.006, 0.007), 0.75)
 		"paper": m = flat(Color(0.44, 0.42, 0.36), 0.92)
 		"tile": m = flat(Color(0.36, 0.35, 0.31), 0.95)
@@ -152,6 +196,10 @@ static func dress(root: Node) -> Array[MeshInstance3D]:
 
 static func snd(n: String) -> AudioStream:
 	if not _snd.has(n):
+		if not ResourceLoader.exists("res://assets/snd/%s.wav" % n):
+			print("  no sound ", n)
+			_snd[n] = load("res://assets/snd/torch.wav")
+			return _snd[n]
 		_snd[n] = load("res://assets/snd/%s.wav" % n)
 	return _snd[n]
 

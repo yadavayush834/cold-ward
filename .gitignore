@@ -6,3 +6,7 @@ build/
 *.log
 *.tmp
 __pycache__/
+
+# steps in between: the tools make them again
+assets/mesh/*.bin
+tools/raw/

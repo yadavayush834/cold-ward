@@ -289,8 +289,154 @@ def sprites():
     png("cookie", np.stack([c, c * .975, c * .92], -1))
     print("tex sprites", flush=True)
 
+def wardwall(n=2048):  # 3.2 m square, row 0 is the ceiling: vinyl dado, rubber rail, old emulsion above
+    X, Y = uvgrid(n)
+    y = (1 - Y) * 3.2
+    n1, n2, n3 = noise(n, 2.2, 101), noise(n, 1.2, 102, 30), noise(n, 2.0, 103, 5)
+    st = noise(n, 1.8, 104, 1, 1e9, .55, 14)
+    pf = noise(n, 2.5, 105, 2) + (y - 2.5) * .06 + ss(1.25, 1.0, y) * -.1
+    peel, edge = ss(.600, .611, pf), ss(.570, .600, pf)
+    plaster = col(.30, .285, .255) * (.45 + n2)[..., None]
+    under = col(.17, .235, .215) * (.8 + .4 * n3)[..., None]                       # an older coat of green shows round the damage
+    pc = mix(col(.50, .49, .44), col(.40, .395, .345), n1) * (.90 + .20 * n3)[..., None]
+    a = mix(mix(pc, under, edge), plaster, peel)
+    f1, f2, _ = worley(n, 5, 106, (noise(n, 2.4, 107) * 1.8, noise(n, 2.4, 108) * 1.8))
+    hc = ss(.012, .003, f2 - f1) * ss(.46, .60, n1)
+    a = a * (1 - .75 * hc)[..., None]
+    h = .5 - peel * .30 + edge * (1 - peel) * .10 + n2 * .05 + n3 * .05 - hc * .25
+    r = mix(.46 + .16 * n2, np.full_like(n1, .95), peel)
+    low, rail = y < 1.02, (y >= 1.02) & (y < 1.14)
+    sc = noise(n, 1.0, 109, 4, 1e9, 1, 26)                                          # trolley scuffs run along the wall
+    scuff = ss(.62, .74, sc) * ss(.10, .30, y) * ss(1.0, .80, y)
+    v = mix(col(.150, .225, .250), col(.115, .185, .210), n1) * (.88 + .24 * n3)[..., None]
+    v = mix(v, col(.045, .045, .045), scuff * .8)
+    seam = ss(.0016, .0006, np.abs((X * 2) % 1 - .5) * .5)
+    a = np.where(low[..., None], v * (1 - .6 * seam)[..., None], np.where(rail[..., None], col(.085, .10, .105) * (.7 + .6 * n2)[..., None], a))
+    h = np.where(low, .52 + n2 * .03 - seam * .2 + scuff * .03, np.where(rail, .80 + .12 * np.sin(np.clip((y - 1.02) / .12, 0, 1) * np.pi) + n2 * .02, h))
+    r = np.where(low, .30 + .22 * n2 + scuff * .25, np.where(rail, .42 + .2 * n2, r))
+    gr = np.clip((ss(.52, .82, st) * .55 + ss(.40, 0, y) * ss(.32, .62, n1) * .85 + ss(2.6, 3.2, y) * ss(.44, .68, n1) * .8) * (.7 + .6 * n2), 0, .9)
+    a = mix(a, col(.045, .034, .022), gr)
+    save("wardwall", a, h, np.clip(mix(r, np.full_like(r, .82), gr * .6), .04, 1), 0, 9)
+
+
+def lino(n=2048):  # 4 m square sheet flooring, welded seams, wheel tracks
+    X, Y = uvgrid(n)
+    n1, n2, n3 = noise(n, 2.2, 111), noise(n, 1.0, 112, 40), noise(n, 2.1, 113, 4)
+    mar = noise(n, 1.7, 114, 10, 1e9, 1, 3)
+    a = mix(col(.150, .200, .180), col(.235, .280, .250), ss(.3, .7, mar)) * (.86 + .28 * n2)[..., None]
+    fleck = ss(.72, .80, noise(n, .6, 115, 60, 400))
+    a = mix(a, col(.42, .43, .38), fleck * .35)
+    seam = ss(.0022, .0010, np.abs((X * 2) % 1 - .5) * .5) + ss(.0022, .0010, np.abs(Y - .5))
+    a = mix(a, col(.05, .06, .055), np.clip(seam, 0, 1) * .8)
+    tr = noise(n, 1.2, 116, 3, 1e9, 22, 1)                                          # scuffs from trolley wheels
+    scuff = ss(.64, .78, tr) * ss(.40, .60, n3)
+    a = mix(a, col(.035, .035, .032), scuff * .55)
+    dirt = ss(.44, .76, n1)
+    a = mix(a, col(.042, .034, .024), dirt * .70)
+    wet = ss(.600, .640, noise(n, 3.0, 117, 1))
+    lift = ss(.70, .72, noise(n, 2.4, 118, 3))
+    a = mix(a, col(.09, .08, .065) * (.5 + n2)[..., None], lift)
+    h = (.5 + n2 * .03 + n3 * .05 + mar * .015 - seam * .12 - lift * .2) * (1 - wet * .9) + wet * .45
+    r = mix(.24 + .20 * n2 + dirt * .34 + scuff * .15 + lift * .4, np.full_like(n1, .03), wet)
+    save("lino", a * (1 - .45 * wet)[..., None], h, np.clip(r, .02, 1), 0, 6, ao=np.ones_like(h))
+
+
+def brick(n=2048):  # 3 m square painted brick, 40 courses
+    X, Y = uvgrid(n)
+    n1, n2, n3 = noise(n, 2.2, 121), noise(n, 1.1, 122, 30), noise(n, 2.0, 123, 5)
+    rows, cols = 40, 13
+    ty = Y * rows + (noise(n, 2.2, 124, 8) - .5) * .12
+    iy = np.floor(ty).astype(int)
+    tx = X * cols + (iy % 2) * .5 + (noise(n, 2.2, 125, 8) - .5) * .05
+    ix = np.floor(tx).astype(int)
+    fx, fy = tx - ix, ty - iy
+    e = np.minimum(np.minimum(fx, 1 - fx) * 3.07, np.minimum(fy, 1 - fy))
+    r = np.random.default_rng(126)
+    R = [r.random((rows, cols)).astype(np.float32)[iy % rows, ix % cols] for _ in range(3)]
+    g = ss(.05, .16, e + (n2 - .5) * .06)
+    raw = mix(col(.235, .085, .050), col(.135, .055, .040), R[0]) * (.55 + .9 * n2)[..., None]
+    paint = mix(col(.33, .335, .30), col(.24, .25, .225), n1) * (.86 + .28 * n3)[..., None] * (.93 + .14 * R[1])[..., None]
+    pf = noise(n, 2.3, 127, 3) + R[2] * .05
+    peel = ss(.575, .590, pf)
+    a = mix(paint, raw, peel)
+    a = mix(col(.115, .108, .095) * (.6 + .8 * n2)[..., None], a, np.maximum(g, (1 - peel) * .55))
+    st = noise(n, 1.8, 128, 1, 1e9, .55, 14)
+    gr = np.clip(ss(.50, .80, st) * .75 * (.7 + .6 * n2) + ss(.86, 1., Y) * .5, 0, .9)
+    a = mix(a, col(.035, .030, .024), gr)
+    h = g * .42 + R[1] * .07 + n2 * .12 - peel * .06
+    save("brick", a, h, np.clip(mix(.52 + .2 * n2, np.full_like(n1, .93), np.maximum(peel, gr * .7)), .05, 1), 0, 8)
+
+
+def wood(n=1024):  # veneer, grain along x
+    n1, n2 = noise(n, 2.2, 131), noise(n, 1.0, 132, 30)
+    g = noise(n, 1.5, 133, 1, 1e9, 1.0, .07 * 14)
+    warp = noise(n, 2.6, 134, 1, 1e9, 3, 1)
+    X, Y = uvgrid(n)
+    ring = .5 + .5 * np.sin((Y * 7 + (warp - .5) * 5) * 6.2832)
+    fine = noise(n, .9, 135, 8, 1e9, .06 * 14, 1)
+    a = mix(col(.165, .085, .040), col(.080, .038, .018), ring * .6 + (fine - .5) * .8) * (.8 + .4 * n2)[..., None]
+    wear = ss(.60, .74, n1)
+    a = mix(a, col(.20, .145, .09), wear * .35)
+    save("wood", a, fine * .10 + g * .05 + n2 * .03, np.clip(.30 + .16 * fine + .3 * wear, .05, 1), 0, 4)
+
+
+def extra(n=1024):  # enamelled metal with small chips; curtain cloth, u across, v down from the rail (2 m)
+    n1, n2, n3 = noise(n, 2.4, 71), noise(n, 1., 72, 40), noise(n, 1.9, 73, 6)
+    ch = ss(.720, .745, n1 * .42 + n3 * .58); ed = ss(.690, .720, n1 * .42 + n3 * .58) * (1 - ch)
+    run = noise(n, 1.7, 74, 1, 1e9, 1.0, 12); dirt = ss(.55, .80, n1) * .35 + ss(.60, .85, run) * .35
+    p = mix(col(.50, .505, .47) * (.92 + .12 * n3)[..., None], col(.20, .165, .12), dirt); p = mix(p, col(.24, .14, .07), ed * .55)
+    ru = mix(col(.16, .070, .030), col(.050, .030, .022), n2)
+    save("enamel", mix(p, ru, ch), .5 - ch * .16 + ed * .05 + n2 * .02 + n3 * .03, mix(.30 + .16 * n2 + .18 * dirt, np.full_like(n1, .92), ch), 0., 5)
+    gr = noise(n, 1.5, 81, 1, 1e9, 14, 1.); fig = noise(n, 2.3, 82, 1, 1e9, 3.5, 1.); pore = ss(.66, .74, noise(n, .9, 83, 24, 1e9, 9, 1.))    # oiled walnut, grain along u
+    w = mix(col(.150, .062, .026), col(.045, .018, .008), ss(.35, .70, gr * .55 + fig * .45)) * (.85 + .3 * n2)[..., None]; dent = ss(.74, .78, n3)
+    w = mix(w, col(.018, .008, .004), pore * .6); w = mix(w, col(.20, .105, .055), dent * .6)
+    save("walnut", w, .5 - pore * .10 - dent * .10 + gr * .04, .52 + .10 * n2 + .15 * pore + .12 * n1, 0., 1.1)
+    X, Y = uvgrid(n); wv = np.sin(X * n * np.pi / 2.4) * .5 + np.sin(Y * n * np.pi / 2.4) * .5
+    st, st2 = noise(n, 2.7, 76, 1), noise(n, 2.2, 77, 3)
+    c = col(.40, .52, .45) * (.90 + .10 * n1 + .05 * n2)[..., None]
+    tide = ss(.52, .60, st) * (1 - ss(.60, .64, st) * .55); c = mix(c, col(.30, .27, .16), tide * .45 * ss(.25, .95, Y + (st2 - .5) * .4))
+    c = mix(c, col(.20, .17, .11), ss(.80, 1.02, Y + (st2 - .5) * .25) * .55)
+    save("fabric", c, wv * .05 + noise(n, 2.6, 78, 2) * .35, .95, 0, 4)
+
+
+def marks():
+    """crack in a pane, bloody bare footprint (left foot, toes up)"""
+    n = 512
+    X, Y = uvgrid(n)
+    x, y = X * 2 - 1, 1 - Y * 2
+    for i in range(2):
+        r = np.random.default_rng(140 + i)
+        R, A = np.hypot(x, y), np.arctan2(y, x)
+        W = (noise(n, 2.2, 150 + i, 3) - .5) * .30
+        al = ss(.050, .020, R) + ss(.13, .06, R) * .55
+        k = 13
+        an = np.sort(r.random(k) * 6.283)
+        for q in an:
+            d = np.abs(np.sin((A - q + W * R) * .5)) * 2 * R * (np.cos(A - q + W * R) > 0) + 9 * (np.cos(A - q + W * R) <= 0)
+            L = r.uniform(.45, 1.)
+            al = np.maximum(al, ss(.0075, .0020, d) * ss(L, L * .6, R) * (.55 + .45 * noise(n, 1.5, 160 + i)))
+        for q in (.16, .30, .50):
+            seg = np.searchsorted(an, (A + W * R) % 6.283) % k
+            rr = q * (1 + .22 * r.random(k)[seg])
+            al = np.maximum(al, ss(.0075, .0020, np.abs(R - rr - W * .1)) * (r.random(k)[seg] > .35) * .8)
+        al = np.clip(al, 0, 1)
+        c = np.ones((n, n, 3), np.float32) * .85 * (1 - ss(.034, .022, R))[..., None]
+        png(f"crack{i}_a", np.concatenate([srgb(c), al[..., None]], -1))
+        png(f"crack{i}_n", normal(noise_blur(al, 1.2), 7))
+        png(f"crack{i}_orm", np.stack([np.ones_like(R), np.full_like(R, .35), np.zeros_like(R)], -1))
+    g, b = noise(n, 2.0, 170, 4), noise(n, 1.0, 171, 30)
+    wx, wy = x + (g - .5) * .05, y + (noise(n, 2.0, 172, 4) - .5) * .05
+    el = lambda cx, cy, a, bb, t=0.: np.hypot(((wx - cx) * np.cos(t) + (wy - cy) * np.sin(t)) / a, (-(wx - cx) * np.sin(t) + (wy - cy) * np.cos(t)) / bb)
+    m = np.maximum.reduce([ss(1.05, .75, el(.0, -.66, .20, .24)), ss(1.05, .75, el(-.10, -.18, .105, .42, .06)) * .8, ss(1.05, .75, el(.0, .34, .30, .23, -.25)), ss(1.05, .7, el(.215, .72, .085, .115, -.1)), ss(1.05, .7, el(.055, .775, .055, .080)),
+                           ss(1.05, .7, el(-.070, .745, .050, .072)), ss(1.05, .7, el(-.180, .685, .046, .064)), ss(1.05, .7, el(-.275, .600, .043, .058))])
+    m = np.clip(m * (.55 + .9 * ss(.25, .70, g * .7 + b * .3)), 0, 1)
+    a = mix(col(.165, .0050, .0040), col(.050, .0014, .0012), np.clip(m * 1.2 - .2, 0, 1))
+    al = ss(.12, .55, m) * (.45 + .55 * ss(.30, .62, b * .5 + g * .5))
+    png("foot_a", np.concatenate([srgb(a), al[..., None]], -1)); png("foot_n", normal(noise_blur(m, 1.5) * .3, 6)); png("foot_orm", np.stack([np.ones_like(m), np.full_like(m, .16), np.zeros_like(m)], -1))
+    print("tex marks", flush=True)
+
 import sys
-JOBS = dict(wall=wall, floor=floor, ceiling=ceiling, concrete=concrete, metals=metals, flesh=flesh, holes=holes, sprites=sprites)
+JOBS = dict(extra=extra, wardwall=wardwall, lino=lino, brick=brick, wood=wood, marks=marks, wall=wall, floor=floor, ceiling=ceiling, concrete=concrete, metals=metals, flesh=flesh, holes=holes, sprites=sprites)
 if __name__ == "__main__":
     want = sys.argv[sys.argv.index("--") + 1:] if "--" in sys.argv else list(JOBS)
     t = time.time()

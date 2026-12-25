@@ -3,12 +3,20 @@ extends Node3D
 ## Blood, gibs, bullet marks, casings, smoke. Blood drops are simulated and leave a decal where they land.
 
 const MAX_DROPS := 700
-const MAX_DECALS := 600
+const MAX_BIG := 300 # pools, sprays and smears; small drops have their own ring, so they never wipe out a pool
+const MAX_SMALL := 420
 const MAX_GIBS := 130
 
 var _tex := {}
-var _decals: Array[Decal] = []
-var _next := 0
+var _decals := [[], []]
+var _next := [0, 0]
+var glass: Bits
+var chips: Bits
+var _dust: Array[GPUParticles3D] = []
+var _splash: Array[GPUParticles3D] = []
+var _id := 0
+var _ih := 0
+var motes: GPUParticles3D
 var _pos := PackedVector3Array()
 var _vel := PackedVector3Array()
 var _size := PackedFloat32Array()
@@ -24,16 +32,20 @@ var _smoke: Array[GPUParticles3D] = []
 var _spark: Array[GPUParticles3D] = []
 var _jet: Array[GPUParticles3D] = []
 var _spat: Array[GPUParticles3D] = []
+var _fog: Array[GPUParticles3D] = []
+var _own: Array[GPUParticles3D] = [] # yours: thinner, it is right in front of the eyes
+var _ib := 0
 var _ij := 0
 var _it := 0
 var _im := 0
 var _is := 0
 var _ik := 0
 var _case_mesh: Array = []
+var _shell_mesh: Array = []
 
 
 func _ready() -> void:
-	for n in ["splat0", "splat1", "splat2", "splat3", "spray0", "spray1", "spray2", "drip0", "drip1", "drip2", "pool0", "pool1", "smear", "hole0", "hole1", "hole2", "dent"]:
+	for n in ["splat0", "splat1", "splat2", "splat3", "spray0", "spray1", "spray2", "drip0", "drip1", "drip2", "pool0", "pool1", "smear", "foot", "hole0", "hole1", "hole2", "dent"]:
 		_tex[n] = [Lib.tex(n + "_a"), Lib.tex(n + "_n"), Lib.tex(n + "_orm")]
 	_gore = Lib.shader_mat("gore", {tex = Lib.tex("flesh"), tex_n = Lib.tex("flesh_n")})
 	_pos.resize(MAX_DROPS); _vel.resize(MAX_DROPS); _size.resize(MAX_DROPS); _life.resize(MAX_DROPS)
@@ -47,7 +59,7 @@ func _ready() -> void:
 	_mm.visible_instance_count = 0
 	var mi := MultiMeshInstance3D.new()
 	mi.multimesh = _mm
-	mi.custom_aabb = AABB(Vector3(-20, -2, -20), Vector3(40, 8, 40))
+	mi.custom_aabb = AABB(Vector3(-14, -2, -70), Vector3(28, 8, 78))
 	mi.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
 	add_child(mi)
 	for i in 10:
@@ -60,9 +72,29 @@ func _ready() -> void:
 		_jet.append(_jets(i % 4))
 	for i in 10:
 		_spat.append(_spatter())
+	for i in 6:
+		_dust.append(_puff("puff%d" % (i % 3), 10, 1.9, Color(.42, .40, .36, .050), .08, .80, 1.8, -.12))
+	for i in 5:
+		_splash.append(_water())
+	for i in 2:
+		_own.append(_puff("puff%d" % i, 6, 1.2, Color(.74, .79, .84, .0045), .04, .26, .95, .10))
+	for i in 6:
+		_fog.append(_puff("puff%d" % (i % 3), 7, 1.7, Color(.74, .79, .84, .013), .05, .40, .80, .10))
+	var gm := Lib.flat(Color(.50, .66, .64, .42), .03)
+	gm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA; gm.metallic_specular = .9; gm.cull_mode = BaseMaterial3D.CULL_DISABLED
+	var pr := PrismMesh.new(); pr.size = Vector3(1, 1, .09); pr.left_to_right = .3
+	glass = Bits.new(); add_child(glass); glass.setup(420, pr, gm)
+	var cm := Lib.flat(Color.WHITE, .9); cm.vertex_color_use_as_albedo = true
+	var bx := PrismMesh.new(); bx.size = Vector3(1, .8, .45)
+	chips = Bits.new(); add_child(chips); chips.setup(260, bx, cm, true)
+	_motes()
 	var c: Node = load("res://assets/mesh/casing.glb").instantiate()
 	for m in Lib.dress(c):
 		_case_mesh.append([m.mesh, m.get_surface_override_material(0)])
+	c.free()
+	c = load("res://assets/mesh/shotgun.glb").instantiate()
+	for m in Lib.dress(c.find_child("shell", true, false)):
+		_shell_mesh.append([m.mesh, m.get_surface_override_material(0)])
 	c.free()
 
 
@@ -155,6 +187,102 @@ func _spatter() -> GPUParticles3D: # a cloud of flying beads; the ones that leav
 	return p
 
 
+func _water() -> GPUParticles3D:
+	var p := GPUParticles3D.new()
+	p.amount = 46; p.lifetime = .6; p.one_shot = true; p.explosiveness = .95; p.emitting = false
+	p.visibility_aabb = AABB(Vector3(-2, -2, -2), Vector3(4, 4, 4)); p.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	p.transform_align = GPUParticles3D.TRANSFORM_ALIGN_Y_TO_VELOCITY
+	var m := ParticleProcessMaterial.new()
+	m.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_SPHERE; m.emission_sphere_radius = .05
+	m.direction = Vector3(0, 0, -1); m.spread = 34.; m.initial_velocity_min = .8; m.initial_velocity_max = 3.4; m.gravity = Vector3(0, -9.8, 0); m.scale_min = .2; m.scale_max = 1.
+	p.process_material = m
+	var b := SphereMesh.new(); b.radius = .006; b.height = .026; b.radial_segments = 6; b.rings = 3
+	var sm := Lib.flat(Color(.50, .56, .55, .5), .04); sm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA; sm.metallic_specular = .9
+	b.material = sm; p.draw_pass_1 = b
+	add_child(p)
+	return p
+
+
+func _motes() -> void: # dust that hangs in the torch beam
+	motes = GPUParticles3D.new()
+	motes.amount = 260; motes.lifetime = 9.; motes.preprocess = 9.; motes.local_coords = false; motes.randomness = 1.
+	motes.visibility_aabb = AABB(Vector3(-6, -4, -6), Vector3(12, 8, 12)); motes.cast_shadow = GeometryInstance3D.SHADOW_CASTING_SETTING_OFF
+	var m := ParticleProcessMaterial.new()
+	m.emission_shape = ParticleProcessMaterial.EMISSION_SHAPE_BOX; m.emission_box_extents = Vector3(4., 1.5, 4.)
+	m.direction = Vector3(.3, .2, .1); m.spread = 180.; m.initial_velocity_min = .008; m.initial_velocity_max = .05; m.gravity = Vector3(0, -.002, 0); m.scale_min = .5; m.scale_max = 1.6
+	m.turbulence_enabled = true; m.turbulence_noise_strength = .08; m.turbulence_noise_scale = 3.; m.turbulence_influence_min = .02; m.turbulence_influence_max = .06
+	var g := Gradient.new(); g.set_color(0, Color(1, 1, 1, 0)); g.set_color(1, Color(1, 1, 1, 0)); g.add_point(.2, Color(1, 1, 1, .8)); g.add_point(.8, Color(1, 1, 1, .8))
+	var gt := GradientTexture1D.new(); gt.gradient = g; m.color_ramp = gt
+	motes.process_material = m
+	var q := QuadMesh.new(); q.size = Vector2.ONE * .0042
+	var sm := StandardMaterial3D.new(); sm.albedo_color = Color(.8, .78, .72); sm.vertex_color_use_as_albedo = true; sm.transparency = BaseMaterial3D.TRANSPARENCY_ALPHA; sm.billboard_mode = BaseMaterial3D.BILLBOARD_ENABLED; sm.roughness = 1.; sm.metallic_specular = 0.; sm.backlight_enabled = true; sm.backlight = Color(.7, .7, .65)
+	var soft := GradientTexture2D.new(); soft.fill = GradientTexture2D.FILL_RADIAL; soft.fill_from = Vector2(.5, .5); soft.fill_to = Vector2(.5, .0); soft.width = 32; soft.height = 32
+	var sg := Gradient.new(); sg.set_color(0, Color.WHITE); sg.set_color(1, Color(1, 1, 1, 0)); soft.gradient = sg
+	sm.albedo_texture = soft; sm.distance_fade_mode = BaseMaterial3D.DISTANCE_FADE_PIXEL_ALPHA; sm.distance_fade_min_distance = .35; sm.distance_fade_max_distance = 1.1 # never a speck right on the eye
+	q.material = sm; motes.draw_pass_1 = q
+	add_child(motes)
+
+
+## breath in cold air
+func breath(at: Vector3, dir: Vector3, k := 1.) -> void:
+	_ib += 1
+	_fire(_fog if k > .6 else _own, _ib, at, dir.normalized(), 1.)
+
+
+## steam, powder: a steady cloud from one point. Free it when it is done
+func cloud_from(at: Vector3, dir: Vector3, col: Color, amount: int, life: float, speed: float, s1: float, rise := .5) -> GPUParticles3D:
+	var p := _puff("puff%d" % (randi() % 3), amount, life, col, s1 * .12, s1, speed, rise)
+	p.one_shot = false; p.explosiveness = 0.; p.randomness = .5
+	(p.process_material as ParticleProcessMaterial).spread = 11.
+	p.global_transform = Transform3D(_look(dir.normalized()), at)
+	p.emitting = true
+	return p
+
+
+func sparks(at: Vector3, dir: Vector3, amount := 1.) -> void:
+	_ik += 1
+	_fire(_spark, _ik, at, dir.normalized() if dir.length() > .01 else Vector3.UP, amount)
+
+
+func dust(at: Vector3, dir: Vector3, amount := 1.) -> void:
+	_id += 1
+	_fire(_dust, _id, at, dir.normalized(), amount)
+
+
+func splash(at: Vector3, power := 1.) -> void:
+	_ih += 1
+	_fire(_splash, _ih, Vector3(at.x, .05, at.z), Vector3.UP, power)
+	Game.level.ripple(at, .6 + power)
+
+
+## w x h of glass comes down; xf's z looks out of the pane
+func shards(xf: Transform3D, w: float, h: float, dir: Vector3, count: int) -> void:
+	for i in count:
+		var p := xf * Vector3(randf_range(-.5, .5) * w, randf_range(-.5, .5) * h, 0)
+		var s := randf_range(.012, .05) * (1.9 if randf() < .22 and w > .2 else 1.)
+		glass.throw(p, dir * randf_range(.3, 2.6) + Vector3(randfn(0, .5), randf_range(-.4, .9), randfn(0, .5)), Vector3(s, s * randf_range(.7, 2.2), .03))
+
+
+func debris(at: Vector3, normal: Vector3, col: Color, count: int, size := .012) -> void:
+	for i in count:
+		var s := size * randf_range(.35, 1.4)
+		chips.throw(at + normal * .01, (normal * randf_range(.6, 3.) + Vector3(randfn(0, .8), randf_range(-.2, 1.4), randfn(0, .8))), Vector3(s, s * randf_range(.6, 1.6), s), col.darkened(randf() * .5))
+
+
+## is this spot of floor wet with blood
+func blood_at(p: Vector3) -> bool:
+	for d: Decal in _decals[0]:
+		if d.global_basis.y.y > .9 and absf(d.global_position.x - p.x) < d.size.x * .33 and absf(d.global_position.z - p.z) < d.size.z * .33 and d.global_position.y < .1 and d.modulate.r > .5:
+			return true
+	return false
+
+
+func footprint(p: Vector3, way: Vector3, left: bool, wet: float) -> void:
+	var d := decal("foot", p, Vector3.UP, .29, way, .06)
+	d.size.x = .29 * (1. if left else -1.)
+	d.modulate = Color(1, 1, 1, clampf(wet, 0., 1.))
+
+
 ## strings of blood thrown from a point
 func jet(at: Vector3, dir: Vector3, size := 1.) -> void:
 	var p := _jet[_ij % _jet.size()]
@@ -183,16 +311,19 @@ static func _look(d: Vector3) -> Basis:
 ## up: the direction on the surface that the top of the picture points to; zero = random
 func decal(n: String, at: Vector3, normal: Vector3, size: float, up := Vector3.ZERO, depth := 0.22) -> Decal:
 	var d: Decal
-	if _decals.size() < MAX_DECALS:
+	var small := 1 if size < .30 else 0
+	var ring: Array = _decals[small]
+	if ring.size() < (MAX_SMALL if small else MAX_BIG):
 		d = Decal.new()
 		add_child(d)
-		_decals.append(d)
+		ring.append(d)
 		d.cull_mask = 1
 		d.distance_fade_enabled = true
-		d.distance_fade_begin = 22.0
+		d.distance_fade_begin = 22.0 if small == 0 else 13.
 	else:
-		d = _decals[_next]
-		_next = (_next + 1) % MAX_DECALS
+		d = ring[_next[small]]
+		if d.get_parent() != self: d.reparent(self, false)
+		_next[small] = (_next[small] + 1) % ring.size()
 		for i in range(_grow.size() - 1, -1, -1):
 			if _grow[i].d == d:
 				_grow.remove_at(i)
@@ -210,12 +341,21 @@ func decal(n: String, at: Vector3, normal: Vector3, size: float, up := Vector3.Z
 	return d
 
 
-func hole(at: Vector3, normal: Vector3, metal: bool) -> void:
-	decal("dent" if metal else "hole%d" % (randi() % 3), at, normal, randf_range(0.055, 0.075) if metal else randf_range(0.10, 0.17), Vector3.ZERO, 0.06)
+## things that move take their blood and holes with them
+static func moving(o: Object) -> Node3D:
+	return o as Node3D if o and (o.has_meta("prop") or o.has_meta("door")) else null
+
+
+func hole(at: Vector3, normal: Vector3, metal: bool) -> Decal:
+	return decal("dent" if metal else "hole%d" % (randi() % 3), at, normal, randf_range(0.055, 0.075) if metal else randf_range(0.10, 0.17), Vector3.ZERO, 0.06)
 
 
 ## a wet hit on a wall or the floor, sized for the surface
-func splat(at: Vector3, normal: Vector3, size: float, dir := Vector3.ZERO) -> void:
+func splat(at: Vector3, normal: Vector3, size: float, dir := Vector3.ZERO, on: Object = null) -> void:
+	var mv := moving(on)
+	if mv:
+		decal("splat%d" % (randi() % 4), at, normal, minf(size, .6), dir).reparent(mv)
+		return
 	if absf(normal.y) < 0.4 and size > 0.28 and randf() < 0.75:
 		var d := decal("drip%d" % (randi() % 3), at, normal, size * 1.5, Vector3.UP)
 		var full := d.size.z
@@ -228,7 +368,11 @@ func splat(at: Vector3, normal: Vector3, size: float, dir := Vector3.ZERO) -> vo
 
 
 func pool(at: Vector3, size: float) -> void:
-	var d := decal("pool%d" % (randi() % 2), Vector3(at.x, 0.0, at.z), Vector3.UP, 0.12, Vector3.ZERO, 0.14)
+	if Game.level.floor_at(at) == "water":
+		Game.level.cloud(at, size)
+		return
+	var d := decal("pool%d" % (randi() % 2), Vector3(at.x, 0.0, at.z), Vector3.UP, 0.40, Vector3.ZERO, 0.14)
+	d.size = Vector3(.12, .14, .12)
 	_grow.append({d = d, t = 0.0, dur = 17.0, a = 0.12, b = size, drip = false})
 
 
@@ -265,9 +409,13 @@ func _physics_process(dt: float) -> void:
 			if h:
 				gone = true
 				var s := _size[i]
-				if s > 0.0035 or randf() < 0.35:
+				if h.normal.y > .7 and h.position.y < .05 and Game.level.floor_at(h.position) == "water":
+					if s > .008: Game.level.cloud(h.position, .25); Game.level.ripple(h.position, .25)
+				elif s > 0.0035 or randf() < 0.35:
 					var big := s * randf_range(13.0, 26.0)
-					decal("splat%d" % (randi() % 4) if randf() < 0.6 else "spray%d" % (randi() % 3), h.position, h.normal, big, _vel[i] if randf() < 0.7 else Vector3.ZERO, 0.08)
+					var d := decal("splat%d" % (randi() % 4) if randf() < 0.6 else "spray%d" % (randi() % 3), h.position, h.normal, big, _vel[i] if randf() < 0.7 else Vector3.ZERO, 0.08)
+					var mv := moving(h.collider)
+					if mv: d.reparent(mv)
 				if s > 0.010 and randf() < 0.12:
 					Game.play("drip%d" % (randi() % 4), h.position, -16.0, randf_range(0.8, 1.3))
 		if gone:
@@ -324,7 +472,7 @@ func wound(at: Vector3, dir: Vector3, out: Vector3, power: float) -> void:
 		var h := Game.ray(out, out + (dir + Vector3(randfn(0, .07 + k * .2), randfn(-.05, .07 + k * .1), randfn(0, .07 + k * .2))) * 4.6, 1)
 		if h:
 			var far: float = out.distance_to(h.position)
-			splat(h.position, h.normal, clampf((.46 + far * .26) * power * randf_range(.8, 1.25), .3, 1.7), dir)
+			splat(h.position, h.normal, clampf((.46 + far * .26) * power * randf_range(.8, 1.25), .3, 1.7), dir, h.collider)
 
 
 ## something came off
@@ -343,17 +491,39 @@ func gush(at: Vector3, dir: Vector3, power := 1.0) -> void:
 		var d := (dir * .6 + Vector3(randfn(0, .6), randfn(-.1, .5), randfn(0, .6))).normalized()
 		var h := Game.ray(at, at + d * 3.8, 1)
 		if h:
-			splat(h.position, h.normal, randf_range(.6, 1.5) * power, d)
+			splat(h.position, h.normal, randf_range(.6, 1.5) * power, d, h.collider)
 
 
-func impact(at: Vector3, normal: Vector3, dir: Vector3, metal: bool) -> void:
-	hole(at, normal, metal)
-	_is += 1
-	_fire(_smoke, _is, at + normal * 0.02, normal, 0.9)
-	if metal:
-		_ik += 1
-		_fire(_spark, _ik, at, dir.bounce(normal), 1.0)
-	Game.play("impact%d" % (randi() % 3), at, -6.0, randf_range(1.4, 1.7) if metal else randf_range(0.85, 1.1))
+const CHIP := {stone = Color(.34, .32, .28), tile = Color(.46, .48, .44), wood = Color(.30, .17, .08), plastic = Color(.05, .05, .055), cloth = Color(.36, .36, .33), glass = Color(.5, .6, .6)}
+
+
+## a bullet meets something that is not alive. surf comes from Level.surf
+func impact(at: Vector3, normal: Vector3, dir: Vector3, surf: String, mark := true, on: Node3D = null, loud := true) -> void:
+	if normal.y > .7 and at.y < .05 and Game.level.floor_at(at) == "water":
+		splash(at, 1.)
+		Game.play("splash%d" % (randi() % 3), at, -4., randf_range(.9, 1.2))
+		return
+	if mark:
+		var d := hole(at, normal, surf == "metal" or surf == "plastic") if surf != "cloth" else decal("hole%d" % (randi() % 3), at, normal, .05, Vector3.ZERO, .05)
+		if surf == "cloth": d.modulate = Color(.12, .11, .10)
+		if moving(on): d.reparent(on)
+	match surf:
+		"metal":
+			sparks(at, dir.bounce(normal), 1.)
+			_is += 1; _fire(_smoke, _is, at + normal * .02, normal, .5)
+		"glass":
+			shards(Transform3D(_look(normal), at), .06, .06, normal, 12)
+			sparks(at, dir.bounce(normal), .4)
+		"cloth":
+			_is += 1; _fire(_smoke, _is, at + normal * .02, normal, .7)
+			debris(at, normal, CHIP.cloth, 3, .008)
+		_:
+			dust(at + normal * .02, normal, 1. if surf != "plastic" else .4)
+			debris(at, normal, CHIP.get(surf, CHIP.stone), 7 if surf != "wood" else 9, .011 if surf != "wood" else .016)
+	if not loud: return
+	var pitch := {metal = 1.55, wood = .72, plastic = 1.2, cloth = .55, glass = 1.8}.get(surf, .98) as float
+	Game.play("impact%d" % (randi() % 3), at, -6. if surf != "cloth" else -14., pitch * randf_range(.9, 1.1))
+	if surf == "metal" and randf() < .45: Game.play("ricochet%d" % (randi() % 3), at, -10., randf_range(.9, 1.15))
 
 
 func muzzle_smoke(at: Vector3, dir: Vector3) -> void:
@@ -402,15 +572,21 @@ func gibs(at: Vector3, dir: Vector3, count: int, bone := 0, speed := 3.6) -> voi
 		_gibs.pop_front().queue_free()
 
 
-func casing(at: Vector3, v: Vector3) -> void:
-	var b := _body(_case_mesh[0][0], _case_mesh[0][1], at, v, Vector3.ONE, 0.0049, 0.012, 0.019)
+func casing(at: Vector3, v: Vector3, shell := false) -> void:
+	var l := _shell_mesh if shell else _case_mesh
+	var b := _body(l[0][0], l[0][1], at, v, Vector3.ONE, .0100 if shell else .0049, .03 if shell else .012, .060 if shell else .019)
+	if shell:
+		for i in range(1, l.size()):
+			var m := MeshInstance3D.new(); m.mesh = l[i][0]; m.material_override = l[i][1]; m.layers = 2
+			b.add_child(m)
 	var st := {n = 0}
 	b.body_entered.connect(func(_o: Node) -> void:
 		st.n += 1
 		if st.n == 1:
-			Game.play("casing%d" % (randi() % 3), b.global_position, -13.0, randf_range(0.93, 1.08)))
+			if Game.level.floor_at(b.global_position) == "water": Game.play("drip%d" % (randi() % 4), b.global_position, -10., 1.4)
+			else: Game.play(("shellfall%d" if shell else "casing%d") % (randi() % 3), b.global_position, -13.0, randf_range(0.93, 1.08)))
 	_cases.append(b)
-	if _cases.size() > 60:
+	if _cases.size() > 70:
 		_cases.pop_front().queue_free()
 
 
@@ -438,9 +614,11 @@ func guts(anchor: RigidBody3D, at: Vector3, dir: Vector3, links := 11, tail: Rig
 func clear() -> void: # after the warm-up
 	_n = 0
 	_grow.clear()
-	for d in _decals: d.queue_free()
-	_decals.clear()
-	_next = 0
+	for ring: Array in _decals:
+		for d: Decal in ring: d.queue_free()
+		ring.clear()
+	_next = [0, 0]
+	glass.clear(); chips.clear()
 	for g in _gibs + _cases: g.queue_free()
 	_gibs.clear()
 	_cases.clear()
