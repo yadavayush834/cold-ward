@@ -1,9 +1,28 @@
 # Cold Ward
 
+![The menu of Cold Ward: something stands at the end of a dark green corridor](docs/menu.jpg)
+
 A first person horror shooter. You wake up in the mortuary under a dark hospital, a voice on the radio tells you
 that everyone is dead, and something is walking in the corridor. Very bloody.
 
 Made with Godot 4.8. Every model, texture, sound and animation is made by the scripts in `tools/`.
+
+## Pictures
+
+All taken in the game. Blood ahead.
+
+| | |
+|---|---|
+| ![A figure comes through the mortuary door](docs/door.jpg) | ![A nurse with an open skull swings at you](docs/nurse.jpg) |
+| Something opens the mortuary door | Four kinds of enemy, each moves its own way |
+| ![Blood sprays from a hit](docs/hit.jpg) | ![The shotgun fires](docs/shotgun.jpg) |
+| Every hit leaves a wound where it landed | The shotgun |
+| ![A hand pushes a shell into the shotgun](docs/loading.jpg) | ![The ward with its curtains, in blue moonlight](docs/ward.jpg) |
+| Loaded by hand, shell by shell | Ward 3 |
+| ![The operating theatre](docs/theatre.jpg) | ![A flooded brick tunnel in red light](docs/tunnel.jpg) |
+| The operating theatre | The flooded tunnel |
+
+![The plant room with its old boilers](docs/plant.jpg)
 
 ## Play
 
